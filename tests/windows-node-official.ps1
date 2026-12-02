@@ -13,6 +13,26 @@ if (-not $node.Path.StartsWith((Join-Path $env:LOCALAPPDATA 'Programs\CloseAI\No
 if ((Get-NodeVersion $node.Path) -ne $node.Version) { throw 'Installed binary did not pass verification.' }
 $result = & $node.Path -p '1+1'
 if ($LASTEXITCODE -ne 0 -or $result -ne '2') { throw 'Installed Node could not execute JavaScript.' }
+# 2026-12-02 customer: antivirus held the freshly extracted node.exe and moving the folder failed with
+# access denied. Hold the same kind of handle (no delete sharing) from extraction until the install returns.
+$realExpand = Get-Command Expand-Archive
+$script:heldHandles = New-Object 'System.Collections.Generic.List[System.IO.FileStream]'
+function Expand-Archive {
+    param($LiteralPath, $DestinationPath)
+    & $realExpand -LiteralPath $LiteralPath -DestinationPath $DestinationPath
+    foreach ($exe in Get-ChildItem -LiteralPath $DestinationPath -Recurse -Filter node.exe) {
+        $script:heldHandles.Add([IO.File]::Open($exe.FullName, 'Open', 'Read', 'Read'))
+    }
+}
+try {
+    $locked = Install-OfficialNode
+    if ($script:heldHandles.Count -eq 0) { throw 'Lock simulation did not hold node.exe.' }
+    if ((Get-NodeVersion $locked.Path) -ne $locked.Version) { throw 'Node installed under an antivirus-style lock did not pass verification.' }
+}
+finally {
+    foreach ($handle in $script:heldHandles) { $handle.Dispose() }
+    Remove-Item Function:\Expand-Archive
+}
 # A corrupted archive must be rejected before extraction or installation.
 $realDownload = Get-Command Invoke-WebRequest
 function Invoke-WebRequest {
@@ -23,4 +43,4 @@ function Invoke-WebRequest {
 $rejected = $false
 try { Install-OfficialNode } catch { $rejected = $_.Exception.Message -match 'checksum mismatch' }
 if (-not $rejected) { throw 'Corrupted official download was not rejected.' }
-Write-Host 'node-official-tests: OK (real download and corrupt-archive rejection)'
+Write-Host 'node-official-tests: OK (real download, antivirus-style lock, corrupt-archive rejection)'
