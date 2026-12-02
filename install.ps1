@@ -295,10 +295,6 @@ function Install-OfficialNode {
         $zip = Join-Path $stage "$name.zip"
         Invoke-WebRequest "$base/$name.zip" -OutFile $zip -UseBasicParsing -TimeoutSec 120
         if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $match.Groups[1].Value) { throw 'Official Node ZIP checksum mismatch; nothing was installed.' }
-        Expand-Archive -LiteralPath $zip -DestinationPath $stage
-        $extracted = Join-Path $stage $name
-        $version = Get-NodeVersion (Join-Path $extracted 'node.exe')
-        if ($version -ne $release.version) { throw 'Official Node executable failed version verification.' }
         $parent = Join-Path $env:LOCALAPPDATA 'Programs\CloseAI\Node'
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
         $destination = Join-Path $parent $name
@@ -306,8 +302,19 @@ function Install-OfficialNode {
             # Keep an existing installation intact, including any user-added files.
             $destination += '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
         }
-        Move-Item -LiteralPath $extracted -Destination $destination
-        return [PSCustomObject]@{ Path = (Join-Path $destination 'node.exe'); Version = $version }
+        # Extract straight into the final folder. Antivirus often holds a freshly written node.exe,
+        # and renaming its folder afterwards fails with access denied (2026-12-02 customer report).
+        try {
+            Expand-Archive -LiteralPath $zip -DestinationPath $destination
+            $nodePath = Join-Path (Join-Path $destination $name) 'node.exe'
+            $version = Get-NodeVersion $nodePath
+            if ($version -ne $release.version) { throw 'Official Node executable failed version verification.' }
+        }
+        catch {
+            Remove-Item -LiteralPath $destination -Recurse -Force -ErrorAction SilentlyContinue
+            throw
+        }
+        return [PSCustomObject]@{ Path = $nodePath; Version = $version }
     }
     finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
