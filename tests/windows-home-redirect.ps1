@@ -47,7 +47,7 @@ $installer = Invoke-RestMethod -Uri $installerUrl -ErrorAction Stop
 
 function Invoke-Installer {
     $env:PATH = "$shimDir;$env:PATH"
-    try { Invoke-Expression $installer; return $null }
+    try { Invoke-Expression $installer | Out-Host; return $null }
     catch { return $_.Exception.Message }
 }
 
@@ -75,7 +75,16 @@ if ($ExpectFailure) {
     $version = if ($resolved) { (& $resolved.Path --version 2>&1) -join '' } else { '' }
     Check 'claude --version works' ($version -match '\(Claude Code\)')
 
-    # Claude Code reads settings from HOME too, so usage mode must be connected there.
+    # Where does Claude Code itself keep its config on this PC? An unauthenticated print run is enough to create it.
+    $probe = Start-Job -ScriptBlock { param($exe) & $exe -p 'hi' 2>&1 | Out-Null } -ArgumentList $resolved.Path
+    $null = Wait-Job $probe -Timeout 60
+    Stop-Job $probe -ErrorAction SilentlyContinue; Remove-Job $probe -Force -ErrorAction SilentlyContinue
+    $homeConfig = Test-Path -LiteralPath (Join-Path $redirectedHome '.claude.json')
+    $profileConfig = Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.claude.json')
+    Write-Host "claude.json under HOME: $homeConfig / under USERPROFILE: $profileConfig"
+    Check 'Claude Code keeps its config under HOME' ($homeConfig -and !$profileConfig)
+
+    # So usage mode must be connected under HOME\.claude, not USERPROFILE\.claude.
     $settingsPath = Join-Path $redirectedHome '.claude\settings.json'
     $statusLine = if (Test-Path -LiteralPath $settingsPath) { (Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json).statusLine.command } else { '' }
     Check 'usage mode connected under HOME\.claude' ($statusLine -match 'usage-line.mjs')
