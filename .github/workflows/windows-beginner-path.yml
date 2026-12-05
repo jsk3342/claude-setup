@@ -18,6 +18,7 @@ on:
       - tests/windows-python-partial-install.ps1
       - tests/windows-python-recovery.ps1
       - tests/windows-git-recovery.ps1
+      - tests/windows-home-redirect.ps1
       - .github/workflows/windows-beginner-path.yml
 
 permissions:
@@ -61,6 +62,30 @@ jobs:
       - name: Failing install shows the report and leaves the window clean
         shell: powershell
         run: .\tests\windows-failure-report.ps1
+
+  # HOME set to AppData\Roaming\SPB_Data by another program (2026-12-05 customer).
+  home-redirect:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Claude installed under a redirected HOME is found and put on PATH
+        shell: powershell
+        run: .\tests\windows-home-redirect.ps1 -Ref $env:GITHUB_SHA
+
+  # Control: the installer before the fix must fail the same way the customer saw.
+  home-redirect-control:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Installer before the fix stops at 5/7
+        shell: powershell
+        run: .\tests\windows-home-redirect.ps1 -Ref db4d7476840a4456d220d239dac7601af4f95024 -ExpectFailure
 
   beginner-path:
     runs-on: windows-latest

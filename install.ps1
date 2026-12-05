@@ -60,6 +60,7 @@ function Write-FailureReport {
         "OS: Windows $([System.Environment]::OSVersion.Version)"
         "칩: $env:PROCESSOR_ARCHITECTURE"
         "PowerShell: $($PSVersionTable.PSVersion) / 코드페이지 $([Console]::OutputEncoding.CodePage) / 창 폭 $width / 관리자 $isAdmin"
+        "HOME 변수: $(if ($env:HOME) { if ($env:USERPROFILE) { $env:HOME.Replace($env:USERPROFILE, '~') } else { $env:HOME } } else { '없음' })"
         '---------- 설치 실패 보고 끝 ----------'
     ) -join "`r`n"
     Write-Host ""
@@ -483,6 +484,31 @@ function Test-SamePath {
     }
 }
 
+# 공식 설치기(claude install)는 HOME 환경변수가 있으면 USERPROFILE 대신 그 아래 .local\bin에 설치한다.
+# OrCAD 같은 프로그램이 HOME을 AppData\Roaming\SPB_Data로 바꿔 둔 PC가 있어 두 곳을 다 본다. HOME이 먼저다.
+function Get-NativeClaudeDirs {
+    $dirs = @()
+    foreach ($root in @($env:HOME, $env:USERPROFILE)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $dir = try { Join-Path $root '.local\bin' } catch { $null }
+        if ($null -eq $dir) { continue }
+        if (@($dirs | Where-Object { Test-SamePath $_ $dir }).Count -eq 0) { $dirs += $dir }
+    }
+    return ,$dirs
+}
+
+function Find-NativeClaude {
+    foreach ($dir in (Get-NativeClaudeDirs)) {
+        $exe = Join-Path $dir 'claude.exe'
+        if (!(Test-Path -LiteralPath $exe)) { continue }
+        $version = Get-ClaudeCodeVersion $exe
+        if ($null -ne $version) {
+            return [PSCustomObject]@{ Dir = $dir; Exe = $exe; Version = $version }
+        }
+    }
+    return $null
+}
+
 # 어떤 이유로 끊겨도 경과 표시를 멈추고 호출한 창의 설정을 돌려놓는다. 들여쓰기는 바꾸지 않는다.
 try {
 
@@ -560,20 +586,16 @@ Write-Step -Num $step -Total $total -Message "Claude Code" -Reason "컴퓨터에
 
 # Only canonical installs can be skipped: their path can be repaired persistently.
 Refresh-Path
-$nativeClaudeDir = "$env:USERPROFILE\.local\bin"
-$nativeClaudeExe = "$nativeClaudeDir\claude.exe"
 $wingetLinksDir = "$env:LOCALAPPDATA\Microsoft\WinGet\Links"
 $wingetClaudeExe = "$wingetLinksDir\claude.exe"
 $verifiedClaudePath = $null
 $claudeVer = $null
 
-if (Test-Path $nativeClaudeExe) {
-    Add-UserPathEntry $nativeClaudeDir
-    $nativeClaudeVersion = Get-ClaudeCodeVersion $nativeClaudeExe
-    if ($null -ne $nativeClaudeVersion) {
-        $verifiedClaudePath = $nativeClaudeExe
-        $claudeVer = $nativeClaudeVersion
-    }
+$nativeClaude = Find-NativeClaude
+if ($null -ne $nativeClaude) {
+    Add-UserPathEntry $nativeClaude.Dir
+    $verifiedClaudePath = $nativeClaude.Exe
+    $claudeVer = $nativeClaude.Version
 }
 
 if ($null -eq $verifiedClaudePath -and (Test-Path $wingetClaudeExe)) {
@@ -605,7 +627,7 @@ if ($null -ne $verifiedClaudePath) {
 
     # 갓 받은 claude.exe를 백신이 검사하는 동안 staging 폴더가 잠겨 EBUSY로 실패할 수 있다.
     # 잠금은 잠깐이라 남은 staging을 치우고 잠시 뒤 다시 시도한다.
-    $stagingDir = "$env:USERPROFILE\.cache\claude\staging"
+    $stagingDirs = @(foreach ($root in @($env:HOME, $env:USERPROFILE) | Where-Object { $_ }) { Join-Path $root '.cache\claude\staging' })
     $maxAttempts = 3
     for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
         try {
@@ -619,25 +641,24 @@ if ($null -ne $verifiedClaudePath) {
             }
             Write-Host "  ! 설치가 실패해 10초 뒤 다시 시도합니다 ($attempt/$maxAttempts): $($_.Exception.Message)" -ForegroundColor Yellow
             Start-Sleep -Seconds 10
-            Remove-Item -Recurse -Force $stagingDir -ErrorAction SilentlyContinue
+            foreach ($stagingDir in $stagingDirs) { Remove-Item -Recurse -Force $stagingDir -ErrorAction SilentlyContinue }
         }
     }
 
     Refresh-Path
-    if (Test-Path $nativeClaudeExe) {
-        Add-UserPathEntry $nativeClaudeDir
+    $nativeClaude = Find-NativeClaude
+    if ($null -eq $nativeClaude) {
+        $searched = (Get-NativeClaudeDirs) -join ', '
+        $present = @(Get-NativeClaudeDirs | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'claude.exe') })
+        if ($present.Count -eq 0) {
+            Write-Fail "Claude Code 공식 설치기가 네이티브 실행 파일을 만들지 못했습니다. 찾아본 곳: $searched"
+        }
+        Write-Fail "Claude Code는 설치됐지만 네이티브 실행 확인에 실패했습니다. 파일 위치: $($present -join ', ')"
     }
 
-    if (!(Test-Path $nativeClaudeExe)) {
-        Write-Fail "Claude Code 공식 설치기가 네이티브 실행 파일을 만들지 못했습니다."
-    }
-
-    $claudeVer = Get-ClaudeCodeVersion $nativeClaudeExe
-    if ($null -eq $claudeVer) {
-        Write-Fail "Claude Code는 설치됐지만 네이티브 실행 확인에 실패했습니다."
-    }
-
-    $verifiedClaudePath = $nativeClaudeExe
+    Add-UserPathEntry $nativeClaude.Dir
+    $verifiedClaudePath = $nativeClaude.Exe
+    $claudeVer = $nativeClaude.Version
 }
 
 # Confirm that future PowerShell sessions will resolve the verified install first.
