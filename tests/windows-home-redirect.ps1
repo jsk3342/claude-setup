@@ -82,12 +82,14 @@ if ($ExpectFailure) {
     $homeConfig = Test-Path -LiteralPath (Join-Path $redirectedHome '.claude.json')
     $profileConfig = Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.claude.json')
     Write-Host "claude.json under HOME: $homeConfig / under USERPROFILE: $profileConfig"
-    Check 'Claude Code keeps its config under HOME' ($homeConfig -and !$profileConfig)
+    # 2026-12-05 CI: the executable follows HOME but the config stays under USERPROFILE.
+    Check 'Claude Code keeps its config in exactly one home' ($homeConfig -xor $profileConfig)
 
-    # So usage mode must be connected under HOME\.claude, not USERPROFILE\.claude.
-    $settingsPath = Join-Path $redirectedHome '.claude\settings.json'
+    # Usage mode must sit next to the config Claude Code actually reads.
+    $configRoot = if ($homeConfig) { $redirectedHome } else { $env:USERPROFILE }
+    $settingsPath = Join-Path $configRoot '.claude\settings.json'
     $statusLine = if (Test-Path -LiteralPath $settingsPath) { (Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json).statusLine.command } else { '' }
-    Check 'usage mode connected under HOME\.claude' ($statusLine -match 'usage-line.mjs')
+    Check "usage mode connected under $configRoot\.claude" ($statusLine -match 'usage-line.mjs')
 
     $secondError = Invoke-Installer
     Write-Host "second run error: $secondError"

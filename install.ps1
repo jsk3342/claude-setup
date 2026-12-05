@@ -718,13 +718,7 @@ try {
             Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/jsk3342/claude-setup/$ref/usage-mode/$asset" -OutFile (Join-Path $modeSource $asset)
         }
     }
-    # Node는 윈도우에서 HOME 대신 USERPROFILE을 홈으로 쓰지만 Claude Code는 HOME을 따른다.
-    # HOME이 따로 잡힌 PC에서는 Claude가 읽는 설정 폴더를 직접 넘긴다. CLAUDE_CONFIG_DIR가 있으면 그게 우선이다.
-    $modeArgs = @()
-    if (!$env:CLAUDE_CONFIG_DIR -and $env:HOME -and !(Test-SamePath $env:HOME $env:USERPROFILE)) {
-        $modeArgs = @((Join-Path $env:HOME '.claude'))
-    }
-    & node (Join-Path $modeSource 'install.mjs') @modeArgs
+    & node (Join-Path $modeSource 'install.mjs')
     if ($LASTEXITCODE -ne 0) { Write-Fail "사용량 모드 연결에 실패했습니다. 기존 설정을 확인하세요." }
 } finally {
     if ($modeTemp) { Remove-Item -LiteralPath $modeTemp -Recurse -Force -ErrorAction SilentlyContinue }
