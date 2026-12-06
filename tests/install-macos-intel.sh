@@ -185,8 +185,8 @@ make_fakes "$work/noclt-bin" x86_64
 run_install "$work/noclt-home" "$work/noclt-bin" FAKE_MACOS=14.5 FAKE_NO_CLT_LABEL=1
 [[ $status -ne 0 ]] || fail_with "missing Command Line Tools still exited 0"
 [[ "$output" != *"설치가 모두 완료되었습니다"* ]] || fail_with "missing Command Line Tools still printed the completion banner"
-[[ "$output" == *"Python 3: macOS 기본 개발 도구 설치에 실패했습니다"* ]] || fail_with "Python 3 failure was not reported"
-[[ "$output" == *"Git: macOS 기본 개발 도구 설치에 실패했습니다"* ]] || fail_with "Git failure was not reported"
+[[ "$output" == *"Python 3: macOS 기본 개발 도구(Command Line Tools)를 설치하지 못해 Python 3가 없어요."* ]] || fail_with "Python 3 failure was not reported"
+[[ "$output" == *"Git: macOS 기본 개발 도구(Command Line Tools)를 설치하지 못해 Git이 없어요."* ]] || fail_with "Git failure was not reported"
 [[ $(grep -c -- '-l' "$work/softwareupdate.log") -eq 1 ]] || fail_with "failed Command Line Tools search was retried"
 
 # ── Apple Silicon whose Homebrew install fails: tools still install directly ──
@@ -194,8 +194,51 @@ rm -f "$work/clt-installed"
 make_fakes "$work/arm-bin" arm64
 run_install "$work/arm-home" "$work/arm-bin" FAKE_MACOS=26.0
 [[ $status -ne 0 ]] || fail_with "failed Homebrew on Apple Silicon exited 0"
-[[ "$output" == *"Homebrew: 설치 후 실행 확인에 실패했습니다"* || "$output" == *"Homebrew: 공식 설치기 실행에 실패했습니다"* ]] || fail_with "Homebrew failure was not reported"
+[[ "$output" == *"Homebrew: 설치는 끝났는데 brew 명령이 실행되지 않아요."* || "$output" == *"Homebrew: Homebrew 공식 설치기가 중간에 실패했어요."* ]] || fail_with "Homebrew failure was not reported"
 [[ "$output" == *"Node.js v24.0.0-fake 설치 완료"* ]] || fail_with "Node.js was not installed after Homebrew failed"
 [[ -x "$work/arm-home/Applications/iTerm.app/Contents/MacOS/iTerm2" ]] || fail_with "iTerm2 was not installed after Homebrew failed"
+
+# ── Apple Silicon on macOS 14 with Homebrew 7: no bottles, so brew would compile ──
+# 2026-12-07 customer: `brew install node` built llvm/rust from source for 30+ minutes and failed,
+# leaving Node.js and usage mode unfinished. Node must come from the official pkg instead,
+# Python/Git from the Command Line Tools, and brew must never start a source build.
+rm -f "$work/clt-installed" "$work/brew.log"
+make_fakes "$work/nobottle-bin" arm64
+cat > "$work/nobottle-bin/brew" <<SCRIPT
+#!/bin/bash
+fake_bin=\$(cd "\$(dirname "\$0")" && pwd)
+echo "brew \$*" >> "$work/brew.log"
+case "\${1:-}" in
+  --version) echo "Homebrew 7.0.19" ;;
+  shellenv) printf 'export PATH="%s:\$PATH"\n' "\$fake_bin" ;;
+  install)
+    if [[ "\${2:-}" == "--dry-run" ]]; then
+      echo "Warning: You are using macOS 14."
+      echo "==> 21 homebrew/core formulae that would build from source"
+      echo "\${3:-}"
+      exit 0
+    fi
+    if [[ "\${2:-}" == "--cask" ]]; then
+      mkdir -p "\$HOME/Applications/iTerm.app/Contents/MacOS"
+      printf '#!/bin/bash\n' > "\$HOME/Applications/iTerm.app/Contents/MacOS/iTerm2"
+      chmod +x "\$HOME/Applications/iTerm.app/Contents/MacOS/iTerm2"
+      exit 0
+    fi
+    echo "source build started for \$2" >&2
+    exit 1
+    ;;
+  *) exit 64 ;;
+esac
+SCRIPT
+chmod +x "$work/nobottle-bin/brew"
+run_install "$work/nobottle-home" "$work/nobottle-bin" FAKE_MACOS=14.2.1
+[[ $status -eq 0 ]] || fail_with "macOS 14 without bottles did not exit 0 (status $status)"
+[[ "$output" == *"Homebrew에 없어(직접 빌드하면 30분 이상) 공식 설치 파일로 설치합니다"* ]] || fail_with "the source-build skip was not explained"
+[[ "$output" == *"Node.js v24.0.0-fake 설치 완료"* ]] || fail_with "Node.js did not come from the official pkg"
+[[ "$output" == *"Python 3.9.6 설치 완료 (macOS 기본 개발 도구)"* ]] || fail_with "Python 3 did not come from Command Line Tools"
+[[ "$output" == *"사용량 모드 설치 및 설정 연결 확인"* ]] || fail_with "usage mode did not connect after Node.js was installed"
+if grep -E '^brew install (node|python|git)$' "$work/brew.log"; then
+  fail_with "brew started a source build"
+fi
 
 printf '%s\n' "Intel macOS installer: OK"

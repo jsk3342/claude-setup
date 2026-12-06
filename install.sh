@@ -32,40 +32,79 @@ cleanup_monitor() {
 }
 
 current_step_label="시작 전"
-failure_message=""
+# 설치를 멈춘 문제(fail)는 하나, 끝까지 가며 남긴 문제(warn)는 여러 개. 항목·문제·해결을 나란히 둔다.
+stop_item=""
+stop_problem=""
+stop_fix=""
+warn_problems=()
+warn_fixes=()
 
-# 끊기거나 일부만 끝나면 고객이 여러 번 나눠 붙여넣지 않도록 진단 내용을 한 덩어리로 보여 준다.
+elapsed_text() {
+  local total=$1
+  if [[ $total -ge 60 ]]; then
+    echo "$((total / 60))분 $((total % 60))초"
+  else
+    echo "${total}초"
+  fi
+}
+
+chip_text() {
+  case "$(uname -m 2>/dev/null)" in
+    arm64) echo "Apple 칩" ;;
+    x86_64) if is_apple_silicon; then echo "Apple 칩(Rosetta 창)"; else echo "인텔"; fi ;;
+    *) echo "알 수 없음" ;;
+  esac
+}
+
+# 끊기거나 일부만 끝나면 고객이 여러 번 나눠 붙여넣지 않도록 무엇이 문제인지 한 덩어리로 보여 준다.
+# 고객은 읽고 바로 할 일을 알고, 도우미·운영자는 붙여넣은 칸만 보고 판단할 수 있게 쓴다.
 print_failure_report() {
-  local result="중단됨" errors="$failure_message" item report
-  if [[ ${#warnings[@]} -gt 0 ]]; then
-    for item in "${warnings[@]}"; do
-      errors+="${errors:+ / }$item"
-    done
+  local result body="" i=0 report
+  local -a items=() problems=() fixes=()
+
+  if [[ -n "$stop_item" ]]; then
+    items+=("$stop_item"); problems+=("$stop_problem"); fixes+=("$stop_fix")
+  elif [[ ${#warnings[@]} -eq 0 ]]; then
+    # set -e로 예상하지 못한 곳에서 멈춘 경우. 원인 문구가 없으니 위치만이라도 정확히 남긴다.
+    items+=("예상하지 못한 멈춤")
+    problems+=("$current_step_label 단계에서 설치기가 멈췄어요 (종료 코드 $1).")
+    fixes+=("이 보고 바로 위 화면 몇 줄을 함께 복사해 도우미에 보내 주세요.")
   fi
-  if [[ -z "$failure_message" && ${#warnings[@]} -gt 0 ]]; then
-    result="일부 미완료"
-    # 항목마다 이름이 적혀 있어, 마지막 단계 이름을 적으면 오히려 헷갈린다.
-    current_step_label="끝까지 진행함"
+  while [[ $i -lt ${#warnings[@]} ]]; do
+    items+=("${warnings[$i]}"); problems+=("${warn_problems[$i]}"); fixes+=("${warn_fixes[$i]}")
+    i=$((i + 1))
+  done
+
+  if [[ -n "$stop_item" || ${#warnings[@]} -eq 0 ]]; then
+    result="$current_step_label 단계에서 멈췄어요"
+  else
+    result="${#warnings[@]}곳이 끝나지 않았어요 (Claude Code는 설치됨)"
   fi
-  errors=${errors:-"화면 위쪽 오류를 확인해 주세요 (종료 코드 $1)"}
-  errors=${errors//$HOME/\~}
-  report="---------- 설치 실패 보고 시작 ----------
-설치기: claude-setup (맥)
+
+  i=0
+  while [[ $i -lt ${#items[@]} ]]; do
+    [[ $i -gt 0 ]] && body+=$'\n'
+    body+="
+[$((i + 1))] ${items[$i]}
+    문제: ${problems[$i]}
+    해결: ${fixes[$i]}"
+    i=$((i + 1))
+  done
+  body=${body//$HOME/\~}
+
+  report="========== 설치 실패 보고 ==========
 결과: $result
-단계: $current_step_label
-오류: $errors
-걸린 시간: ${SECONDS}초
-OS: macOS $(sw_vers -productVersion 2>/dev/null || echo 알 수 없음)
-칩: $(uname -m 2>/dev/null || echo 알 수 없음)
-셸: bash $BASH_VERSION
----------- 설치 실패 보고 끝 ----------"
+$body
+
+환경: macOS $(sw_vers -productVersion 2>/dev/null || echo 알 수 없음) · $(chip_text) · bash ${BASH_VERSION%%(*} · 걸린 시간 $(elapsed_text "$SECONDS") (claude-setup 맥)
+========== 보고 끝 =========="
   echo ""
   printf '%s\n' "$report"
   if command -v pbcopy >/dev/null 2>&1 && printf '%s\n' "$report" | pbcopy 2>/dev/null \
     && [[ "$(pbpaste 2>/dev/null)" == "$report" ]]; then
     echo "  위 보고를 복사해 두었습니다. 설치 도우미 입력칸에 그대로 붙여넣어 주세요."
   else
-    echo "  위 보고를 시작 줄부터 끝 줄까지 복사해 설치 도우미 입력칸에 붙여넣어 주세요."
+    echo "  위 보고를 '설치 실패 보고' 줄부터 '보고 끝' 줄까지 복사해 설치 도우미 입력칸에 붙여넣어 주세요."
   fi
 }
 
@@ -135,27 +174,29 @@ skip() {
   echo -e "  ${YELLOW}→${NC} $1 (이미 설치됨, 스킵)"
 }
 
+# fail/warn 항목 문제 해결 — 문제는 무슨 일이 났는지, 해결은 고객이 지금 할 일을 쓴다.
 fail() {
-  echo -e "  ${RED}✗${NC} $1"
-  failure_message="$1"
+  echo -e "  ${RED}✗${NC} $1: $2"
+  echo "    해결: $3"
+  stop_item="$1"; stop_problem="$2"; stop_fix="$3"
   exit 1
 }
 
 warn() {
-  warnings+=("$1")
-  echo -e "  ${YELLOW}!${NC} $1"
+  warnings+=("$1"); warn_problems+=("$2"); warn_fixes+=("$3")
+  echo -e "  ${YELLOW}!${NC} $1: $2"
+  echo "    해결: $3"
 }
 
-print_warning_summary() {
-  if [[ ${#warnings[@]} -eq 0 ]]; then
-    return
-  fi
+RERUN="같은 설치 명령을 다시 실행하세요. 이미 끝난 항목은 건너뜁니다."
+NODE_MANUAL="https://nodejs.org 에서 LTS 설치 파일(.pkg)을 받아 설치한 뒤, $RERUN"
 
-  echo ""
-  echo -e "${YELLOW}완료되지 않은 항목:${NC}"
-  for item in "${warnings[@]}"; do
-    echo "  - $item"
-  done
+# Homebrew stopped shipping bottles for older macOS (Homebrew 7 on macOS 14, 2026-12):
+# `brew install` then compiles llvm/rust for 30+ minutes and usually fails. Ask first.
+brew_would_build_from_source() {
+  local plan
+  plan=$(HOMEBREW_NO_ASK=1 brew install --dry-run "$1" </dev/null 2>&1) || return 1
+  [[ "$plan" == *"would build from source"* ]]
 }
 
 get_brew_version() {
@@ -251,7 +292,7 @@ install_node_from_pkg() {
   elif macos_at_least 11 0; then
     major=22
   else
-    warn "Node.js: 이 macOS 버전은 공식 설치 파일이 지원하지 않습니다. macOS를 11 이상으로 업데이트한 뒤 같은 설치 명령으로 다시 시도하세요."
+    warn "Node.js" "이 macOS 버전은 Node.js 공식 설치 파일이 지원하지 않아요." "macOS를 11 이상으로 업데이트한 뒤 $RERUN"
     return 0
   fi
 
@@ -259,7 +300,7 @@ install_node_from_pkg() {
   shasums=$(curl -fsSL --retry 2 "$base/SHASUMS256.txt" 2>/dev/null) || shasums=""
   pkg_line=$(printf '%s\n' "$shasums" | grep -E '^[0-9a-f]{64}  node-v[0-9.]+\.pkg$' | head -n 1) || pkg_line=""
   if [[ -z "$pkg_line" ]]; then
-    warn "Node.js: 공식 설치 파일 목록을 받지 못했습니다. https://nodejs.org 에서 LTS 설치 파일을 받아 설치할 수 있습니다."
+    warn "Node.js" "nodejs.org에서 설치 파일 목록을 받지 못했어요. 인터넷 연결 문제일 수 있어요." "$NODE_MANUAL"
     return 0
   fi
   pkg_sha=${pkg_line%% *}
@@ -272,7 +313,7 @@ install_node_from_pkg() {
   elif ! ensure_sudo; then
     result=2
   elif ! run_with_status sudo installer -pkg "$work_dir/$pkg_name" -target /; then
-    result=1
+    result=3
   fi
   rm -f "$work_dir/$pkg_name"
   rmdir "$work_dir" 2>/dev/null || true
@@ -286,9 +327,13 @@ install_node_from_pkg() {
   if [[ $result -eq 0 ]] && node_ver=$(node -v 2>&1); then
     ok "Node.js $node_ver 설치 완료"
   elif [[ $result -eq 2 ]]; then
-    warn "Node.js: 관리자 인증에 실패했습니다."
+    warn "Node.js" "Mac 로그인 비밀번호 확인이 안 돼 설치하지 못했어요." "$RERUN 비밀번호를 물으면 Mac 로그인 비밀번호를 입력하세요(글자가 안 보여도 입력되고 있어요)."
+  elif [[ $result -eq 1 ]]; then
+    warn "Node.js" "Node.js 설치 파일을 내려받지 못했어요. 인터넷 연결 문제일 수 있어요." "$NODE_MANUAL"
+  elif [[ $result -eq 3 ]]; then
+    warn "Node.js" "Node.js 설치 파일($pkg_name)을 실행했지만 설치가 실패했어요." "$NODE_MANUAL"
   else
-    warn "Node.js: 공식 설치 파일 설치 또는 실행 확인에 실패했습니다. https://nodejs.org 에서 LTS 설치 파일을 받아 설치할 수 있습니다."
+    warn "Node.js" "설치는 끝났는데 node 명령이 실행되지 않아요." "터미널을 완전히 닫고(⌘Q) 새로 연 뒤 $RERUN"
   fi
 }
 
@@ -350,7 +395,7 @@ install_iterm_from_zip() {
     zip_name="iTerm2-3_5_14.zip"
     zip_sha="585bd119e4cf3a5e6bfa6f3b6afecf416f02e28f8d81a3a1e949855da058cbdd"
   else
-    warn "iTerm2: 이 macOS 버전은 iTerm2를 지원하지 않습니다. 기본 터미널에서 claude를 실행하세요."
+    warn "iTerm2" "이 macOS 버전은 iTerm2를 지원하지 않아요." "기본 터미널 앱에서 claude를 실행하면 됩니다. 따로 할 일은 없어요."
     return 0
   fi
 
@@ -363,7 +408,7 @@ install_iterm_from_zip() {
     iterm_app="$HOME/Applications/iTerm.app"
     ok "iTerm2 앱 실행 파일 확인 완료"
   else
-    warn "iTerm2: 설치 또는 앱 실행 파일 확인에 실패했습니다. https://iterm2.com/downloads.html 에서 설치할 수 있습니다."
+    warn "iTerm2" "iTerm2를 내려받거나 설치하지 못했어요." "https://iterm2.com/downloads.html 에서 받아 설치하세요. 그 전에도 기본 터미널 앱에서 claude를 쓸 수 있어요."
   fi
   rm -f "$work_dir/$zip_name"
   rmdir "$work_dir" 2>/dev/null || true
@@ -381,12 +426,18 @@ install_if_missing_node() {
     install_node_from_pkg
     return 0
   fi
+  if brew_would_build_from_source node; then
+    echo "  이 macOS용 Node.js 완성 파일이 Homebrew에 없어(직접 빌드하면 30분 이상) 공식 설치 파일로 설치합니다."
+    install_node_from_pkg
+    return 0
+  fi
 
   echo "  Node.js를 설치합니다..."
   if run_with_status env HOMEBREW_NO_ASK=1 brew install node && node_ver=$(node -v 2>&1); then
     ok "Node.js $node_ver 설치 완료"
   else
-    warn "Node.js: Homebrew 설치 또는 실행 확인에 실패했습니다."
+    echo "  Homebrew로 Node.js를 설치하지 못해 공식 설치 파일로 다시 시도합니다."
+    install_node_from_pkg
   fi
 }
 
@@ -398,11 +449,11 @@ install_if_missing_python() {
     return 0
   fi
 
-  if ! ensure_brew_in_path; then
+  if ! ensure_brew_in_path || brew_would_build_from_source python; then
     if install_command_line_tools && py_ver=$(python3 --version 2>&1); then
       ok "$py_ver 설치 완료 (macOS 기본 개발 도구)"
     else
-      warn "Python 3: macOS 기본 개발 도구 설치에 실패했습니다. 터미널에 python3 --version 을 입력하면 macOS가 설치 창을 띄웁니다."
+      warn "Python 3" "macOS 기본 개발 도구(Command Line Tools)를 설치하지 못해 Python 3가 없어요." "터미널에 python3 --version 을 입력하면 macOS가 설치 창을 띄웁니다. 설치가 끝나면 $RERUN"
     fi
     return 0
   fi
@@ -411,7 +462,7 @@ install_if_missing_python() {
   if run_with_status env HOMEBREW_NO_ASK=1 brew install python && py_ver=$(python3 --version 2>&1); then
     ok "$py_ver 설치 완료"
   else
-    warn "Python 3: Homebrew 설치 또는 실행 확인에 실패했습니다."
+    warn "Python 3" "Homebrew로 Python 3를 설치하지 못했어요." "터미널에 python3 --version 을 입력하면 macOS가 설치 창을 띄웁니다. 설치가 끝나면 $RERUN"
   fi
 }
 
@@ -423,11 +474,11 @@ install_if_missing_git() {
     return 0
   fi
 
-  if ! ensure_brew_in_path; then
+  if ! ensure_brew_in_path || brew_would_build_from_source git; then
     if install_command_line_tools && git_ver=$(git --version 2>&1); then
       ok "$git_ver 설치 완료 (macOS 기본 개발 도구)"
     else
-      warn "Git: macOS 기본 개발 도구 설치에 실패했습니다. 터미널에 git --version 을 입력하면 macOS가 설치 창을 띄웁니다."
+      warn "Git" "macOS 기본 개발 도구(Command Line Tools)를 설치하지 못해 Git이 없어요." "터미널에 git --version 을 입력하면 macOS가 설치 창을 띄웁니다. 설치가 끝나면 $RERUN"
     fi
     return 0
   fi
@@ -436,7 +487,7 @@ install_if_missing_git() {
   if run_with_status env HOMEBREW_NO_ASK=1 brew install git && git_ver=$(git --version 2>&1); then
     ok "$git_ver 설치 완료"
   else
-    warn "Git: Homebrew 설치 또는 실행 확인에 실패했습니다."
+    warn "Git" "Homebrew로 Git을 설치하지 못했어요." "터미널에 git --version 을 입력하면 macOS가 설치 창을 띄웁니다. 설치가 끝나면 $RERUN"
   fi
 }
 
@@ -593,11 +644,11 @@ else
 
   echo "  Claude Code를 설치합니다... (약 280MB를 받는 동안 1~3분 정도 새 글이 없을 수 있습니다)"
   if ! run_with_status install_claude_official; then
-    fail "Claude Code 설치가 실패했습니다."
+    fail "Claude Code" "Claude 공식 설치기가 중간에 실패했어요. 인터넷 연결 문제일 수 있어요." "인터넷 연결을 확인하고 $RERUN"
   fi
 
   if ! verify_claude_code "$claude_native_bin"; then
-    fail "Claude Code 공식 설치기가 실행 가능한 네이티브 파일을 만들지 못했습니다."
+    fail "Claude Code" "공식 설치기는 끝났는데 ~/.local/bin/claude 실행 파일이 만들어지지 않았어요." "$RERUN 같은 문제가 반복되면 이 보고를 도우미에 보내 주세요."
   fi
 
   persist_claude_path
@@ -607,10 +658,10 @@ fi
 
 claude_command=$(command -v claude 2>/dev/null || true)
 if [[ "$claude_command" != /* ]] || ! verify_claude_code "$claude_command"; then
-  fail "Claude Code 명령어의 최종 실행 확인에 실패했습니다."
+  fail "Claude Code" "설치는 됐는데 claude 명령이 실행되지 않아요." "터미널을 완전히 닫고(⌘Q) 새로 연 뒤 $RERUN"
 fi
 if ! verify_claude_in_fresh_shell "$claude_command"; then
-  fail "Claude Code는 현재 셸에서 실행되지만 새 터미널의 PATH 확인에 실패했습니다."
+  fail "Claude Code" "지금 창에서는 claude가 되지만, 새 터미널에서는 claude를 찾지 못해요(PATH 등록 문제)." "터미널을 완전히 닫고(⌘Q) 새로 연 뒤 $RERUN"
 fi
 
 ok "Claude Code $claude_ver 설치 및 실행 확인"
@@ -624,7 +675,7 @@ if ensure_brew_in_path; then
   if persist_brew_path "$brew_bin"; then
     skip "$brew_ver"
   else
-    warn "Homebrew: 새 터미널용 PATH 등록에 실패했습니다."
+    warn "Homebrew" "새 터미널에서 brew를 찾도록 등록하지 못했어요(셸 설정 파일 쓰기 실패)." "$RERUN"
   fi
 elif ! homebrew_installable; then
   homebrew_skipped=1
@@ -637,9 +688,9 @@ else
 
   echo "  입력 대기: Mac 로그인 비밀번호를 요청할 수 있습니다. 입력해도 글자가 보이지 않는 것은 정상입니다."
   if ! sudo -v; then
-    homebrew_install_error="Homebrew: 관리자 인증에 실패했습니다."
+    homebrew_install_error="Mac 로그인 비밀번호 확인이 안 돼 설치하지 못했어요."
   elif ! curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | NONINTERACTIVE=1 /bin/bash; then
-    homebrew_install_error="Homebrew: 공식 설치기 실행에 실패했습니다."
+    homebrew_install_error="Homebrew 공식 설치기가 중간에 실패했어요. 인터넷 연결 문제일 수 있어요."
   fi
 
   if ensure_brew_in_path; then
@@ -648,10 +699,10 @@ else
     if persist_brew_path "$brew_bin"; then
       ok "$brew_ver 설치 및 PATH 등록 완료"
     else
-      warn "Homebrew: 설치됐지만 새 터미널용 PATH 등록에 실패했습니다."
+      warn "Homebrew" "설치는 됐지만 새 터미널에서 brew를 찾도록 등록하지 못했어요(셸 설정 파일 쓰기 실패)." "$RERUN"
     fi
   else
-    warn "${homebrew_install_error:-Homebrew: 설치 후 실행 확인에 실패했습니다.}"
+    warn "Homebrew" "${homebrew_install_error:-설치는 끝났는데 brew 명령이 실행되지 않아요.}" "$RERUN 다음 단계 도구는 Homebrew 없이 공식 설치 파일로 설치를 시도했어요."
   fi
 fi
 
@@ -685,7 +736,7 @@ elif ensure_brew_in_path; then
     iterm_app="$HOME/Applications/iTerm.app"
     ok "iTerm2 앱 실행 파일 확인 완료"
   else
-    warn "iTerm2: 설치 또는 앱 실행 파일 확인에 실패했습니다. https://iterm2.com/downloads.html 에서 설치할 수 있습니다."
+    warn "iTerm2" "iTerm2를 내려받거나 설치하지 못했어요." "https://iterm2.com/downloads.html 에서 받아 설치하세요. 그 전에도 기본 터미널 앱에서 claude를 쓸 수 있어요."
   fi
 else
   install_iterm_from_zip
@@ -710,10 +761,14 @@ if [[ ! -f "$mode_source/install.mjs" ]]; then
 else
   mode_download_ok=1
 fi
-if [[ $mode_download_ok -eq 1 ]] && command -v node &>/dev/null && node "$mode_source/install.mjs"; then
+if ! command -v node &>/dev/null; then
+  warn "사용량 모드" "Node.js가 없어서 연결하지 못했어요." "Node.js 문제를 먼저 해결한 뒤 $RERUN"
+elif [[ $mode_download_ok -ne 1 ]]; then
+  warn "사용량 모드" "사용량 모드 파일을 내려받지 못했어요. 인터넷 연결 문제일 수 있어요." "$RERUN"
+elif node "$mode_source/install.mjs"; then
   ok "사용량 모드 설치 및 설정 연결 확인"
 else
-  warn "사용량 모드: 파일 다운로드 또는 설정 연결에 실패했습니다. 기존 설정을 확인하고 같은 설치 명령으로 다시 시도하세요."
+  warn "사용량 모드" "Claude 설정 파일(~/.claude/settings.json)에 연결하지 못했어요." "$RERUN 같은 문제가 반복되면 이 보고와 바로 위 화면 몇 줄을 도우미에 보내 주세요."
 fi
 if [[ -n "$mode_temp" ]]; then
   rm -f "$mode_temp/install.mjs" "$mode_temp/usage-line.mjs" "$mode_temp/render.mjs" "$mode_temp/LICENSE"
@@ -775,7 +830,6 @@ echo ""
 echo -e "  ${BOLD}로그인에서 막힐 때:${NC}"
 echo -e "  OAuth 400 또는 코드 붙여넣기 문제가 나면 ${YELLOW}claude auth login${NC} 으로 다시 로그인하세요."
 echo -e "  브라우저가 안 열리면 로그인 화면에서 ${YELLOW}c${NC} 를 눌러 주소를 복사한 뒤 Chrome에 붙여넣으세요."
-print_warning_summary
 echo ""
 
 if [[ ${#warnings[@]} -gt 0 ]]; then

@@ -13,7 +13,7 @@ function Refresh-Path { }
 function Add-UserPathEntry($Path) { $script:addedPath = $Path; $env:Path = "$Path;$env:Path" }
 function Write-Skip($Message) { Write-Host $Message }
 function Write-Ok($Message) { Write-Host $Message }
-function Write-Fail($Message) { throw $Message }
+function Write-Fail($Item, $Problem, $Fix, $Detail) { throw "$Problem $Detail" }
 $saved = $env:Path
 try {
     $env:Path = "$env:WINDIR\System32;$env:WINDIR"

@@ -12,10 +12,13 @@ function Check($name, [bool]$ok) {
 }
 function Korean([int[]]$codes) { -join ($codes | ForEach-Object { [char]$_ }) }
 
-$reportStart = Korean 0xC124,0xCE58,0x20,0xC2E4,0xD328,0x20,0xBCF4,0xACE0,0x20,0xC2DC,0xC791   # install failure report start
-$reportEnd   = Korean 0xC124,0xCE58,0x20,0xC2E4,0xD328,0x20,0xBCF4,0xACE0,0x20,0xB05D           # install failure report end
+$reportStart = Korean 0xC124,0xCE58,0x20,0xC2E4,0xD328,0x20,0xBCF4,0xACE0                       # install failure report
+$reportEnd   = Korean 0xBCF4,0xACE0,0x20,0xB05D                                                  # report end
 $heartbeat   = Korean 0xACBD,0xACFC,0x20                                                        # elapsed
-$secondWord  = Korean 0xAC78,0xB9B0,0x20,0xC2DC,0xAC04,0x3A,0x20                                # time taken:
+$secondWord  = Korean 0xAC78,0xB9B0,0x20,0xC2DC,0xAC04,0x20                                     # time taken
+$problemWord = Korean 0xBB38,0xC81C,0x3A,0x20                                                   # problem:
+$fixWord     = Korean 0xD574,0xACB0,0x3A,0x20                                                   # fix:
+$recordWord  = Korean 0xAE30,0xB85D,0x3A,0x20                                                   # record:
 
 $Root = Split-Path -Parent $PSScriptRoot
 $work = Join-Path $env:RUNNER_TEMP "failure-report-$([guid]::NewGuid().ToString('N'))"
@@ -70,11 +73,13 @@ Check 'report block is printed' ($startAt -ge 0 -and $endAt -gt $startAt)
 if ($startAt -ge 0 -and $endAt -gt $startAt) {
     $block = ($lines[$startAt..$endAt] -join "`n")
     Check 'report names step 2 Node.js' ($block -match '2/7 Node\.js')
-    Check 'report carries the error text' ($block -match 'node')
-    Check 'report has time taken in seconds' ($block.Contains($secondWord))
-    Check 'report has the OS' ($block -match 'OS: Windows \d')
+    Check 'report names the item' ($block -match '\[1\] Node\.js')
+    Check 'report says what went wrong and what to do' ($block.Contains($problemWord) -and $block.Contains($fixWord))
+    Check 'report keeps the raw cause as a record' ($block.Contains($recordWord) -and $block -match 'TEST_OFFICIAL_DOWNLOAD_FAILED')
+    Check 'report has time taken' ($block.Contains($secondWord))
+    Check 'report has the OS' ($block -match 'Windows \d')
     Check 'report has the chip' ($block -match 'AMD64|ARM64|x86')
-    Check 'report has PowerShell version' ($block -match 'PowerShell: 5\.1')
+    Check 'report has PowerShell version' ($block -match 'PowerShell 5\.1')
 }
 $before = @($lines[0..$(if ($startAt -ge 0) { $startAt } else { $lines.Count - 1 })] | Where-Object { $_.Contains($heartbeat) })
 Check 'elapsed line appears during a 20 second step' ($before.Count -ge 1)
@@ -88,11 +93,13 @@ if ($markerAt -ge 0) {
 # The report itself, with a user folder inside the error text.
 $source = [IO.File]::ReadAllText($installer, [Text.Encoding]::UTF8)
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
-$fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-FailureReport' }, $true)
-. ([scriptblock]::Create($fn.Extent.Text))
+foreach ($name in 'Get-ElapsedText', 'Write-FailureReport') {
+    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
 $script:currentStepLabel = '2/7 test'
 $script:installStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-$shown = (Write-FailureReport -Message "cannot read $env:USERPROFILE\secret.txt`r`nsecond line") 6>&1 | Out-String
+$shown = (Write-FailureReport -Item 'test' -Problem 'p' -Fix 'f' -Detail "cannot read $env:USERPROFILE\secret.txt`r`nsecond line") 6>&1 | Out-String
 Check 'report hides the user folder' ((-not $shown.Contains($env:USERPROFILE)) -and $shown.Contains('~\secret.txt'))
 Check 'report keeps a multi-line error on one line' ($shown -match 'secret\.txt second line')
 

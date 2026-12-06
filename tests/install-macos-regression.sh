@@ -132,6 +132,13 @@ cat > "$tool_bin/pbpaste" <<'SCRIPT'
 cat "$(dirname "$0")/clipboard.txt"
 SCRIPT
 
+# The Node.js fallback downloads from nodejs.org; keep the test offline and deterministic.
+cat > "$tool_bin/curl" <<'SCRIPT'
+#!/bin/bash
+exit 22
+SCRIPT
+chmod +x "$tool_bin/curl"
+
 chmod +x "$tool_home/.local/bin/claude" "$tool_bin/brew" "$tool_bin/node" "$tool_bin/python3" "$tool_bin/git" "$tool_bin/pbcopy" "$tool_bin/pbpaste"
 
 set +e
@@ -163,15 +170,19 @@ if [[ $partial_status -eq 0 ]] || [[ "$partial_output" == *"설치가 모두 완
   printf '%s\n' "FAIL: a missing Node.js install was reported as full success" >&2
   exit 1
 fi
-if [[ "$partial_output" != *"Node.js: Homebrew 설치 또는 실행 확인에 실패했습니다"* ]]; then
+if [[ "$partial_output" != *"공식 설치 파일로 다시 시도합니다"* ]]; then
   printf '%s\n' "$partial_output"
-  printf '%s\n' "FAIL: the Node.js failure was not included in the final result" >&2
+  printf '%s\n' "FAIL: a failed Homebrew Node.js install did not fall back to the official installer" >&2
   exit 1
 fi
 
-# A partial install must end with one block a beginner can paste into the helper.
-partial_report=$(printf '%s\n' "$partial_output" | sed -n '/설치 실패 보고 시작/,/설치 실패 보고 끝/p')
-for expected in "설치기: claude-setup (맥)" "결과: 일부 미완료" "단계: 끝까지 진행함" "Node.js: Homebrew 설치 또는 실행 확인에 실패했습니다" "걸린 시간: " "OS: macOS " "칩: " "셸: bash "; do
+# A partial install must end with one block a beginner can paste into the helper:
+# each unfinished item says what went wrong (문제) and what to do now (해결).
+partial_report=$(printf '%s\n' "$partial_output" | sed -n '/=== 설치 실패 보고 ===/,/=== 보고 끝 ===/p')
+for expected in "결과: 2곳이 끝나지 않았어요 (Claude Code는 설치됨)" \
+  "[1] Node.js" "문제: nodejs.org에서 설치 파일 목록을 받지 못했어요" "해결: https://nodejs.org 에서 LTS 설치 파일(.pkg)을 받아" \
+  "[2] 사용량 모드" "문제: Node.js가 없어서 연결하지 못했어요." "해결: Node.js 문제를 먼저 해결한 뒤 같은 설치 명령을 다시 실행하세요." \
+  "환경: macOS " " · bash " "(claude-setup 맥)"; do
   if [[ "$partial_report" != *"$expected"* ]]; then
     printf '%s\n' "$partial_output"
     printf '%s\n' "FAIL: the failure report is missing: $expected" >&2
@@ -194,13 +205,14 @@ if [[ "$(cat "$tool_bin/clipboard.txt")" != "$partial_report" ]] || [[ "$partial
   exit 1
 fi
 # With no working clipboard the screen must not claim it copied anything.
-if [[ "$install_output" == *"복사해 두었습니다"* ]] || [[ "$install_output" != *"시작 줄부터 끝 줄까지 복사해"* ]]; then
+if [[ "$install_output" == *"복사해 두었습니다"* ]] || [[ "$install_output" != *"줄부터 '보고 끝' 줄까지 복사해"* ]]; then
   printf '%s\n' "$install_output"
   printf '%s\n' "FAIL: the screen claimed a copy that did not happen" >&2
   exit 1
 fi
 # An unexpected stop (not a warning) must report too, with the step it stopped on.
-if [[ "$install_output" != *"설치 실패 보고 시작"* ]] || [[ "$install_output" != *"단계: "*"/7 "* ]]; then
+if [[ "$install_output" != *"=== 설치 실패 보고 ==="* ]] || [[ "$install_output" != *"결과: 1/7 Claude Code 단계에서 멈췄어요"* ]] \
+  || [[ "$install_output" != *"[1] Claude Code"*"문제: "*"해결: "* ]]; then
   printf '%s\n' "$install_output"
   printf '%s\n' "FAIL: a stopped install did not print a failure report with its step" >&2
   exit 1

@@ -41,28 +41,46 @@ function Start-StepHeartbeat {
     $script:stepHeartbeat = $heartbeat
 }
 
-# 실패하면 고객이 여러 번 나눠 붙여넣지 않도록 진단에 필요한 내용을 한 덩어리로 보여 준다.
+# 실패하면 고객이 여러 번 나눠 붙여넣지 않도록 무엇이 문제인지 한 덩어리로 보여 준다.
+# 고객은 문제·해결 두 줄만 읽으면 되고, 도우미·운영자에게 필요한 원문은 '기록' 줄에 남긴다.
+$RERUN = '같은 설치 명령을 다시 실행하세요. 이미 끝난 항목은 건너뜁니다.'
+$NEWWINDOW = "PowerShell 창을 닫고 새로 연 뒤 $RERUN"
+$script:failItem = $null
+$script:failProblem = $null
+$script:failFix = $null
+$script:failDetail = $null
+
+function Get-ElapsedText {
+    $total = [int]$script:installStopwatch.Elapsed.TotalSeconds
+    if ($total -ge 60) { return "$([math]::Floor($total / 60))분 $($total % 60)초" }
+    return "${total}초"
+}
+
 function Write-FailureReport {
-    param([string]$Message, [string]$Step = $script:currentStepLabel, [string]$Result = '중단됨')
-    $safeMessage = $Message
-    if ($env:USERPROFILE) { $safeMessage = $safeMessage.Replace($env:USERPROFILE, '~') }
-    $safeMessage = ($safeMessage -replace '\s+', ' ').Trim()
-    if ($safeMessage.Length -gt 800) { $safeMessage = $safeMessage.Substring(0, 800) + ' ...' }
+    param([string]$Item, [string]$Problem, [string]$Fix, [string]$Detail, [string]$Result)
+    if (-not $Result) { $Result = "$script:currentStepLabel 단계에서 멈췄어요" }
+    $safeDetail = [string]$Detail
+    if ($env:USERPROFILE) { $safeDetail = $safeDetail.Replace($env:USERPROFILE, '~') }
+    $safeDetail = ($safeDetail -replace '\x1B\[[0-?]*[ -/]*[@-~]', '' -replace '\s+', ' ').Trim()
+    if ($safeDetail.Length -gt 800) { $safeDetail = $safeDetail.Substring(0, 800) + ' ...' }
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $width = try { $Host.UI.RawUI.BufferSize.Width } catch { '알 수 없음' }
-    $report = @(
-        '---------- 설치 실패 보고 시작 ----------'
-        '설치기: claude-setup (윈도우)'
+    $homeText = if ($env:HOME) { if ($env:USERPROFILE) { $env:HOME.Replace($env:USERPROFILE, '~') } else { $env:HOME } } else { '없음' }
+    $lines = @(
+        '========== 설치 실패 보고 =========='
         "결과: $Result"
-        "단계: $Step"
-        "오류: $safeMessage"
-        "걸린 시간: $([int]$script:installStopwatch.Elapsed.TotalSeconds)초"
-        "OS: Windows $([System.Environment]::OSVersion.Version)"
-        "칩: $env:PROCESSOR_ARCHITECTURE"
-        "PowerShell: $($PSVersionTable.PSVersion) / 코드페이지 $([Console]::OutputEncoding.CodePage) / 창 폭 $width / 관리자 $isAdmin"
-        "HOME 변수: $(if ($env:HOME) { if ($env:USERPROFILE) { $env:HOME.Replace($env:USERPROFILE, '~') } else { $env:HOME } } else { '없음' })"
-        '---------- 설치 실패 보고 끝 ----------'
-    ) -join "`r`n"
+        ''
+        "[1] $Item"
+        "    문제: $Problem"
+        "    해결: $Fix"
+    )
+    if ($safeDetail) { $lines += "    기록: $safeDetail" }
+    $lines += @(
+        ''
+        "환경: Windows $([System.Environment]::OSVersion.Version) · $env:PROCESSOR_ARCHITECTURE · PowerShell $($PSVersionTable.PSVersion) · 코드페이지 $([Console]::OutputEncoding.CodePage) · 창 폭 $width · 관리자 $(if ($isAdmin) { '예' } else { '아님' }) · HOME 변수 $homeText · 걸린 시간 $(Get-ElapsedText) (claude-setup 윈도우)"
+        '========== 보고 끝 =========='
+    )
+    $report = $lines -join "`r`n"
     Write-Host ""
     Write-Host $report
     $copied = $false
@@ -74,7 +92,7 @@ function Write-FailureReport {
     if ($copied) {
         Write-Host "  위 보고를 복사해 두었습니다. 설치 도우미 입력칸에 그대로 붙여넣어 주세요." -ForegroundColor Yellow
     } else {
-        Write-Host "  위 보고를 시작 줄부터 끝 줄까지 복사해 설치 도우미 입력칸에 붙여넣어 주세요." -ForegroundColor Yellow
+        Write-Host "  위 보고를 '설치 실패 보고' 줄부터 '보고 끝' 줄까지 복사해 설치 도우미 입력칸에 붙여넣어 주세요." -ForegroundColor Yellow
     }
 }
 
@@ -104,11 +122,14 @@ function Write-Skip {
     Write-Host "  → $Message (이미 설치됨, 스킵)" -ForegroundColor Yellow
 }
 
+# 문제는 무슨 일이 났는지, 해결은 고객이 지금 할 일, 기록은 진단용 원문(출력·종료 코드).
 function Write-Fail {
-    param([string]$Message)
-    Write-Host "  ✗ $Message" -ForegroundColor Red
+    param([string]$Item, [string]$Problem, [string]$Fix, [string]$Detail)
+    Write-Host "  ✗ ${Item}: $Problem" -ForegroundColor Red
+    Write-Host "    해결: $Fix"
+    $script:failItem = $Item; $script:failProblem = $Problem; $script:failFix = $Fix; $script:failDetail = $Detail
     # irm | iex로 실행되면 exit가 사용자 PowerShell 창을 닫아 안내를 못 읽는다. throw는 창을 남긴다.
-    throw $Message
+    throw "${Item}: $Problem $Detail"
 }
 
 function Test-Command {
@@ -352,12 +373,12 @@ function Ensure-Node {
         $details = $details -replace '\x1B\[[0-?]*[ -/]*[@-~]', ''
         $details = ($details -replace '\s+', ' ').Trim()
         if ($details.Length -gt 600) { $details = $details.Substring(0, 600) }
-        Write-Fail "Node.js 실행 확인 실패. 설치 또는 경로 복구가 끝나지 않았습니다. $details"
+        Write-Fail -Item 'Node.js' -Problem 'Scoop과 Node 공식 배포본 두 경로 모두로 Node.js를 설치하지 못했어요. 인터넷 연결이나 보안 프로그램 문제일 수 있어요.' -Fix $NEWWINDOW -Detail $details
     }
     Add-UserPathEntry (Split-Path $node.Path -Parent)
     $command = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
     if (-not $command -or -not (Get-NodeVersion $command.Source)) {
-        Write-Fail 'Node.js 파일은 있지만 node 명령의 실행 경로 등록을 확인하지 못했습니다.'
+        Write-Fail -Item 'Node.js' -Problem 'Node.js는 설치됐지만 node 명령을 찾도록 등록하지 못했어요.' -Fix $NEWWINDOW -Detail "node 위치: $($node.Path)"
     }
     Write-Ok "Node.js $($node.Version) 설치 및 실행 확인"
     return $node.Version
@@ -410,7 +431,7 @@ function Ensure-Git {
         $git = Find-UsableGit
     }
     if (-not $git) {
-        Write-Fail "Git 실행 확인 실패. Scoop exit=$($result.ExitCode): $($result.Output) / WinGet exit=$wingetCode"
+        Write-Fail -Item 'Git' -Problem 'Scoop과 WinGet 두 경로 모두로 Git을 설치하지 못했어요. 인터넷 연결이나 보안 프로그램 문제일 수 있어요.' -Fix $NEWWINDOW -Detail "Scoop exit=$($result.ExitCode): $($result.Output) / WinGet exit=$wingetCode"
     }
     Add-UserPathEntry (Split-Path $git.Path -Parent)
     Write-Ok "$($git.Version) 설치 및 실행 확인"
@@ -551,7 +572,7 @@ if (Test-Command "scoop") {
     if (Test-Command "scoop") {
         Write-Ok "Scoop 설치 완료"
     } else {
-        Write-Fail "Scoop 설치에 실패했습니다. PowerShell을 재시작한 뒤 다시 시도해주세요."
+        Write-Fail -Item 'Scoop' -Problem 'Scoop(설치 관리자)을 설치하지 못했어요.' -Fix $NEWWINDOW
     }
 }
 
@@ -636,8 +657,7 @@ if ($null -ne $verifiedClaudePath) {
         }
         catch {
             if ($attempt -eq $maxAttempts) {
-                Write-Host "  $($_.Exception.Message)" -ForegroundColor Red
-                Write-Fail "Claude Code 공식 설치기가 ${maxAttempts}번 실패했습니다. PC를 재시작한 뒤 같은 명령어를 다시 실행해주세요."
+                Write-Fail -Item 'Claude Code' -Problem "Claude 공식 설치기가 ${maxAttempts}번 모두 실패했어요." -Fix "PC를 재시작한 뒤 $RERUN" -Detail $_.Exception.Message
             }
             Write-Host "  ! 설치가 실패해 10초 뒤 다시 시도합니다 ($attempt/$maxAttempts): $($_.Exception.Message)" -ForegroundColor Yellow
             Start-Sleep -Seconds 10
@@ -651,9 +671,9 @@ if ($null -ne $verifiedClaudePath) {
         $searched = (Get-NativeClaudeDirs) -join ', '
         $present = @(Get-NativeClaudeDirs | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'claude.exe') })
         if ($present.Count -eq 0) {
-            Write-Fail "Claude Code 공식 설치기가 네이티브 실행 파일을 만들지 못했습니다. 찾아본 곳: $searched"
+            Write-Fail -Item 'Claude Code' -Problem '공식 설치기는 끝났는데 claude.exe 실행 파일이 만들어지지 않았어요.' -Fix $NEWWINDOW -Detail "찾아본 곳: $searched"
         }
-        Write-Fail "Claude Code는 설치됐지만 네이티브 실행 확인에 실패했습니다. 파일 위치: $($present -join ', ')"
+        Write-Fail -Item 'Claude Code' -Problem 'claude.exe 파일은 있는데 실행되지 않아요.' -Fix "PC를 재시작한 뒤 $RERUN" -Detail "파일 위치: $($present -join ', ')"
     }
 
     Add-UserPathEntry $nativeClaude.Dir
@@ -666,14 +686,14 @@ $verifiedClaudeDir = Split-Path $verifiedClaudePath -Parent
 $persistedUserPath = [System.Environment]::GetEnvironmentVariable("PATH", "User")
 $persistedEntries = @($persistedUserPath -split ";" | Where-Object { $_ })
 if ($persistedEntries.Count -eq 0 -or !(Test-SamePath $persistedEntries[0] $verifiedClaudeDir)) {
-    Write-Fail "Claude Code는 설치됐지만 새 PowerShell에서 사용할 PATH 등록에 실패했습니다."
+    Write-Fail -Item 'Claude Code' -Problem 'Claude Code는 설치됐지만 새 PowerShell에서 claude를 찾도록 등록하지 못했어요.' -Fix $NEWWINDOW -Detail "claude 위치: $verifiedClaudeDir"
 }
 
 $finalClaudePath = Get-ClaudeCommandPath
 $finalPathMatches = Test-SamePath $finalClaudePath $verifiedClaudePath
 $finalClaudeVersion = Get-ClaudeCodeVersion $finalClaudePath
 if (!$finalPathMatches -or $null -eq $finalClaudeVersion) {
-    Write-Fail "Claude Code 명령어의 최종 실행 확인에 실패했습니다."
+    Write-Fail -Item 'Claude Code' -Problem '설치는 됐는데 claude 명령이 실행되지 않아요.' -Fix $NEWWINDOW -Detail "찾은 claude: $finalClaudePath / 설치한 claude: $verifiedClaudePath"
 }
 
 $claudeVer = $finalClaudeVersion
@@ -687,7 +707,7 @@ if (Get-Command wt.exe -ErrorAction SilentlyContinue) {
 } else {
     if (Test-Command "winget") {
         & winget install --id Microsoft.WindowsTerminal -e --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
-        if ($LASTEXITCODE -ne 0) { Write-Fail "Windows Terminal 설치에 실패했습니다. 위 오류를 확인하세요." }
+        if ($LASTEXITCODE -ne 0) { Write-Fail -Item 'Windows Terminal' -Problem 'WinGet으로 Windows Terminal을 설치하지 못했어요.' -Fix "Microsoft Store에서 Windows Terminal을 설치한 뒤 $RERUN" -Detail "winget exit=$LASTEXITCODE" }
     } else {
         Write-Host "  winget이 없어 기존 Scoop으로 공식 Windows Terminal 포터블 배포본을 설치합니다."
         Write-Host "  기존 터미널 설정 파일을 복사하거나 덮어쓰지 않습니다."
@@ -696,7 +716,7 @@ if (Get-Command wt.exe -ErrorAction SilentlyContinue) {
     }
     Refresh-Path
 }
-if (!(Get-Command wt.exe -ErrorAction SilentlyContinue)) { Write-Fail "Windows Terminal 실행 파일 확인에 실패했습니다. 새 PowerShell에서 다시 시도하세요." }
+if (!(Get-Command wt.exe -ErrorAction SilentlyContinue)) { Write-Fail -Item 'Windows Terminal' -Problem 'Windows Terminal 실행 파일(wt.exe)을 찾지 못했어요.' -Fix $NEWWINDOW }
 Write-Ok "Windows Terminal 실행 파일 확인"
 
 # ── 7. 사용량 모드 ──
@@ -714,12 +734,17 @@ if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'usage-mode\install.m
 try {
     if ($modeTemp) {
         $ref = if ($env:CLAUDE_SETUP_REF) { $env:CLAUDE_SETUP_REF } else { 'main' }
-        foreach ($asset in @('install.mjs', 'usage-line.mjs', 'render.mjs', 'LICENSE')) {
-            Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/jsk3342/claude-setup/$ref/usage-mode/$asset" -OutFile (Join-Path $modeSource $asset)
+        try {
+            foreach ($asset in @('install.mjs', 'usage-line.mjs', 'render.mjs', 'LICENSE')) {
+                Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/jsk3342/claude-setup/$ref/usage-mode/$asset" -OutFile (Join-Path $modeSource $asset)
+            }
+        }
+        catch {
+            Write-Fail -Item '사용량 모드' -Problem '사용량 모드 파일을 내려받지 못했어요. 인터넷 연결 문제일 수 있어요.' -Fix $RERUN -Detail $_.Exception.Message
         }
     }
     & node (Join-Path $modeSource 'install.mjs')
-    if ($LASTEXITCODE -ne 0) { Write-Fail "사용량 모드 연결에 실패했습니다. 기존 설정을 확인하세요." }
+    if ($LASTEXITCODE -ne 0) { Write-Fail -Item '사용량 모드' -Problem 'Claude 설정 파일(~\.claude\settings.json)에 사용량 모드를 연결하지 못했어요.' -Fix "$RERUN 같은 문제가 반복되면 이 보고와 바로 위 화면 몇 줄을 도우미에 보내 주세요." -Detail "node install.mjs exit=$LASTEXITCODE" }
 } finally {
     if ($modeTemp) { Remove-Item -LiteralPath $modeTemp -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -748,10 +773,7 @@ if ($pythonResult.Version) {
     Write-Host "  ✅ 설치가 모두 완료되었습니다!" -ForegroundColor Green
 } else {
     Write-Host "  Claude 사용 준비 완료 · Python 추가 확인 필요" -ForegroundColor Yellow
-    Write-FailureReport -Step '3/7 Python 3' -Result 'Claude 실행 확인 완료, Python 실행 미확인' -Message $pythonResult.Detail
-    Write-Host "  Python도 필요하면 Claude를 열고 아래처럼 요청하세요."
-    Write-Host "  '윈도우에서 Python 3 설치를 마치고 싶어. 이 보고서를 보고 기존 설치 상태부터 확인해 줘.'"
-    Write-Host "  요청과 함께 위 보고서를 붙여넣으세요."
+    Write-FailureReport -Result '1곳이 끝나지 않았어요 (Claude Code는 설치됨)' -Item 'Python 3' -Problem 'Scoop과 WinGet 두 경로 모두로 Python 3 실행을 확인하지 못했어요. Claude 사용에는 지장 없어요.' -Fix "Python이 필요할 때 Claude를 열고 '윈도우에서 Python 3 설치를 마치고 싶어. 이 보고서를 보고 기존 설치 상태부터 확인해 줘.'라고 이 보고와 함께 보내세요." -Detail $pythonResult.Detail
 }
 Write-Host "========================================" -ForegroundColor Blue
 
@@ -779,7 +801,12 @@ Write-Host ""
 }
 catch {
     Stop-StepHeartbeat
-    Write-FailureReport -Message $_.Exception.Message
+    if ($script:failItem) {
+        Write-FailureReport -Item $script:failItem -Problem $script:failProblem -Fix $script:failFix -Detail $script:failDetail
+    } else {
+        # 예상하지 못한 곳에서 멈추면 원인 문구가 없으니, 멈춘 단계와 PowerShell 원문을 그대로 남긴다.
+        Write-FailureReport -Item '예상하지 못한 멈춤' -Problem "$script:currentStepLabel 단계에서 설치기가 멈췄어요." -Fix "이 보고를 도우미에 보내 주세요. 바로 위 빨간 글씨 몇 줄도 함께 보내면 더 빨라요." -Detail $_.Exception.Message
+    }
     throw "$script:currentStepLabel 단계에서 설치를 중단했습니다. 위의 실패 보고를 설치 도우미에 붙여넣어 주세요."
 }
 finally {

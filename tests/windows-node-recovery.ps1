@@ -32,7 +32,7 @@ try {
     function Add-UserPathEntry($Path) { $script:addedPath = $Path; $env:Path = "$Path;$env:Path" }
     function Write-Skip($Message) { Write-Host $Message }
     function Write-Ok($Message) { Write-Host $Message }
-    function Write-Fail($Message) { throw $Message }
+    function Write-Fail($Item, $Problem, $Fix, $Detail) { throw "$Problem $Detail" }
     function Invoke-ScoopApp($Action) { throw 'Should not install an already usable Node' }
     $version = Ensure-Node
     Check 'existing binary repairs PATH and runs by name' ($version -eq $realVersion -and $script:addedPath -eq $nodeDir -and (& node --version) -eq $realVersion)
